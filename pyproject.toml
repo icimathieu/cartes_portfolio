@@ -1,0 +1,10 @@
+[project]
+name = "cartes-portfolio"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "folium>=0.20.0",
+    "huggingface-hub>=1.32.0",
+    "pytest>=9.1.1",
+    "streamlit>=1.64.0",
+]
