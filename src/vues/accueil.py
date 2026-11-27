@@ -118,9 +118,9 @@ propres cartes postales et regardez où elles se posent.
 
 col_appel_a, col_appel_b = st.columns(2)
 with col_appel_a:
-    st.page_link("pages/essayer.py", label="Essayer sur vos cartes", icon="🔧")
+    st.page_link("vues/essayer.py", label="Essayer sur vos cartes", icon="🔧")
 with col_appel_b:
-    st.page_link("pages/offre.py", label="Découvrir notre offre", icon="🤝")
+    st.page_link("vues/offre.py", label="Découvrir notre offre", icon="🤝")
 
 st.markdown("---")
 

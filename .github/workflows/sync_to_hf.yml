@@ -38,6 +38,11 @@ jobs:
                   ".gitattributes",
                   "deploy/*",
               ],
+              # upload_folder n'efface rien tout seul. L'ancien dossier des
+              # pages doit disparaître du Space : tant qu'un dossier « pages »
+              # existe à côté du script, Streamlit sert les liens directs sans
+              # la mise en page de l'application.
+              delete_patterns=["src/pages/*"],
           )
 
           # Le Space a son propre .gitattributes : il doit déclarer les images
