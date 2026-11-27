@@ -1,12 +1,18 @@
 """
-Appel d'un modèle multimodal via OpenRouter pour lire une carte postale ancienne.
+Appel d'un modèle multimodal pour lire une carte postale ancienne.
 
 Le prompt et le schéma JSON de sortie sont construits dynamiquement selon les
 niveaux demandés. Le modèle ne renvoie que des NOMS de lieux : les coordonnées
 viennent ensuite de Nominatim (voir geocode.py).
 
-Confidentialité : chaque requête impose des fournisseurs qui ne conservent pas
-les données (ZDR) et refuse ceux qui collectent (data_collection = deny).
+Deux façons d'atteindre un modèle, avec le même prompt et le même schéma :
+
+  - OpenRouter (par défaut). Confidentialité : chaque requête impose des
+    fournisseurs qui ne conservent pas les données (ZDR) et refuse ceux qui
+    collectent (data_collection = deny).
+  - Un serveur que nous hébergeons nous-mêmes (`api_url`), compatible avec
+    l'API d'OpenAI : `llama-server` de llama.cpp, vLLM… L'image ne quitte alors
+    pas nos machines, et il n'y a ni clé, ni coût, ni fournisseur à choisir.
 """
 
 import base64
@@ -288,6 +294,18 @@ def model_capabilities(timeout=15):
     return _caps_cache["data"]
 
 
+# Réglages envoyés à un serveur local (ignorés par OpenRouter, à qui on ne les
+# envoie pas : voir le piège `require_parameters` plus bas).
+#   temperature 0        : même carte, même réponse — une démo et un banc
+#                          d'essai doivent pouvoir être rejoués
+#   enable_thinking False: les petits Qwen réfléchissent par défaut, ce qui
+#                          double la latence sans gain mesuré sur cette tâche
+REGLAGES_LOCAUX = {
+    "temperature": 0,
+    "chat_template_kwargs": {"enable_thinking": False},
+}
+
+
 class VLMError(RuntimeError):
     """Erreur d'appel au modèle, avec un message affichable au visiteur."""
 
@@ -308,17 +326,27 @@ def analyser_carte(
     max_tokens=1500,
     timeout=120,
     referer="https://icimathieu-cartes-portfolio.hf.space/",
+    api_url=None,
+    proxies=None,
 ):
     """Envoie une image à un modèle multimodal et renvoie ses réponses.
 
+    api_url : adresse d'un serveur compatible OpenAI que nous hébergeons
+    (`http://127.0.0.1:8090/v1/chat/completions`). Sans elle, l'appel passe par
+    OpenRouter et exige une clé.
+    proxies : relais par lequel joindre ce serveur (format de `requests`), quand
+    il se trouve sur un réseau privé.
+
     Retourne un dict :
       resultat  : dict des champs demandés + indices
-      cout_usd  : coût réel de l'appel (None si non communiqué)
+      cout_usd  : coût réel de l'appel (None si non communiqué, ou en local)
       latence_s : durée de l'appel
       modele    : modèle réellement servi
       brut      : texte renvoyé, utile en cas de JSON invalide
+      debit     : tokens par seconde, quand le serveur le communique (llama.cpp)
     """
-    if not api_key:
+    local = bool(api_url)
+    if not local and not api_key:
         raise VLMError("Clé OpenRouter absente : la démo est momentanément indisponible.")
 
     fields = [f for f in fields if f in FIELDS]
@@ -326,9 +354,6 @@ def analyser_carte(
         raise VLMError("Aucun niveau à détecter n'a été demandé.")
 
     data_url = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode()
-    provider = {"data_collection": "deny", "require_parameters": True}
-    if zdr:
-        provider["zdr"] = True
 
     payload = {
         "model": model,
@@ -343,34 +368,53 @@ def analyser_carte(
         ],
         "response_format": build_schema(fields, communes),
         "max_tokens": max_tokens,
-        "provider": provider,
-        "usage": {"include": True},
     }
+    headers = {"Content-Type": "application/json"}
 
-    # `require_parameters` compare la requête aux capacités de CHAQUE fournisseur,
-    # pas à celles du modèle : un paramètre annexe suffit à ne laisser aucun
-    # fournisseur ZDR éligible (constaté sur Gemini avec `temperature`). On n'envoie
-    # donc que l'indispensable, et on retente sans la réflexion si besoin.
-    caps = model_capabilities().get(model, set())
-    if "reasoning" in caps or "reasoning_effort" in caps:
-        # La réflexion interne est facturée au prix de sortie : on la limite.
-        payload["reasoning"] = {"effort": "low"}
+    if local:
+        payload.update(REGLAGES_LOCAUX)
+        if api_key:  # un serveur local peut être protégé par une clé, ou pas
+            headers["Authorization"] = f"Bearer {api_key}"
+    else:
+        provider = {"data_collection": "deny", "require_parameters": True}
+        if zdr:
+            provider["zdr"] = True
+        payload["provider"] = provider
+        payload["usage"] = {"include": True}
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": referer,
-        # En-tête HTTP : ASCII uniquement (httplib encode les en-têtes en latin-1).
-        "X-Title": "Cartes postales - demo CartaData",
-    }
+        # `require_parameters` compare la requête aux capacités de CHAQUE
+        # fournisseur, pas à celles du modèle : un paramètre annexe suffit à ne
+        # laisser aucun fournisseur ZDR éligible (constaté sur Gemini avec
+        # `temperature`). On n'envoie donc que l'indispensable, et on retente
+        # sans la réflexion si besoin.
+        caps = model_capabilities().get(model, set())
+        if "reasoning" in caps or "reasoning_effort" in caps:
+            # La réflexion interne est facturée au prix de sortie : on la limite.
+            payload["reasoning"] = {"effort": "low"}
+
+        headers.update({
+            "Authorization": f"Bearer {api_key}",
+            "HTTP-Referer": referer,
+            # En-tête HTTP : ASCII uniquement (httplib encode les en-têtes en latin-1).
+            "X-Title": "Cartes postales - demo CartaData",
+        })
 
     debut = time.monotonic()
 
     def _envoyer(charge):
         try:
-            return requests.post(API_URL, headers=headers, json=charge, timeout=timeout)
+            return requests.post(api_url or API_URL, headers=headers, json=charge,
+                                 timeout=timeout,
+                                 **({"proxies": proxies} if local and proxies else {}))
         except requests.Timeout:
             raise VLMError("Le modèle n'a pas répondu dans le temps imparti. Réessayez.")
+        except requests.ConnectionError as exc:
+            if local:
+                raise VLMError(
+                    "Le serveur du modèle local ne répond pas : est-il démarré ?",
+                    status=503,
+                ) from exc
+            raise VLMError(f"Appel au modèle impossible : {exc}")
         except requests.RequestException as exc:
             raise VLMError(f"Appel au modèle impossible : {exc}")
 
@@ -443,6 +487,8 @@ def analyser_carte(
         resultat = _extraire_json(contenu)
 
     usage = corps.get("usage") or {}
+    # llama.cpp détaille ses temps : lecture de l'image et du prompt, puis écriture.
+    temps = corps.get("timings") or {}
     return {
         "resultat": resultat,
         "cout_usd": usage.get("cost"),
@@ -454,6 +500,11 @@ def analyser_carte(
         "modele": corps.get("model", model),
         "fournisseur": corps.get("provider"),
         "brut": contenu,
+        "debit": {
+            "lecture_s": round(temps["prompt_ms"] / 1000, 2),
+            "ecriture_s": round(temps["predicted_ms"] / 1000, 2),
+            "tokens_par_s": round(temps.get("predicted_per_second") or 0, 1),
+        } if "prompt_ms" in temps and "predicted_ms" in temps else None,
     }
 
 

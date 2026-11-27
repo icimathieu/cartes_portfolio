@@ -12,6 +12,7 @@ from PIL import Image, ImageOps
 
 COTE_MAX = 1024
 QUALITE_JPEG = 85
+COTE_VIGNETTE = 280
 
 
 def preparer_image(donnees, cote_max=COTE_MAX, qualite=QUALITE_JPEG):
@@ -45,3 +46,16 @@ def preparer_image(donnees, cote_max=COTE_MAX, qualite=QUALITE_JPEG):
     tampon = io.BytesIO()
     propre.save(tampon, format="JPEG", quality=qualite, optimize=True)
     return tampon.getvalue(), propre.size
+
+
+def vignette(jpeg, cote=COTE_VIGNETTE):
+    """Petite copie d'une image déjà préparée, pour la fenêtre d'un point de la carte.
+
+    Elle est encodée dans la page elle-même : quelques kilo-octets par carte,
+    pas l'image entière.
+    """
+    image = Image.open(io.BytesIO(jpeg))
+    image.thumbnail((cote, cote), Image.LANCZOS)
+    tampon = io.BytesIO()
+    image.save(tampon, format="JPEG", quality=70, optimize=True)
+    return tampon.getvalue()
